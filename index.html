@@ -1,0 +1,1086 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Leaf Breaker - Free HTML5 Game</title>
+  <meta name="description" content="Play Leaf Breaker - Tap to bounce the ball and break forest-themed bricks while grabbing random powerups.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0b0f12">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Leaf Breaker - Free HTML5 Game">
+  <meta property="og:description" content="Play Leaf Breaker - Tap to bounce the ball and break forest-themed bricks while grabbing random powerups.">
+  <meta property="og:url" content="https://balinti.github.io/leaf-breaker/">
+  <meta property="og:image" content="https://balinti.github.io/leaf-breaker/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Leaf Breaker - Free HTML5 Game">
+  <meta name="twitter:description" content="Play Leaf Breaker - Tap to bounce the ball and break forest-themed bricks while grabbing random powerups.">
+  <meta name="twitter:image" content="https://balinti.github.io/leaf-breaker/og.png">
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box}
+    html,body{width:100%;height:100%;background:#0b0f12;color:#e8f4e0;font-family:'Segoe UI',system-ui,sans-serif;overflow-x:hidden}
+    body{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;min-height:100vh}
+    #game-wrap{position:relative;width:420px;max-width:100vw;flex-shrink:0}
+    canvas{display:block;width:100%;height:auto;touch-action:none;-webkit-tap-highlight-color:transparent}
+    #htp-toggle{background:none;border:1px solid #2a4a2a;color:#8ab88a;font-size:13px;padding:6px 14px;border-radius:20px;cursor:pointer;margin:10px auto;display:block;transition:background 0.2s}
+    #htp-toggle:hover{background:#1a3a1a}
+    #htp-box{display:none;max-width:420px;width:100%;background:#111f11;border:1px solid #2a4a2a;border-radius:12px;padding:16px 20px;font-size:13px;line-height:1.7;color:#9aba9a;margin:0 auto 20px}
+    #htp-box h2{font-size:15px;color:#b8d8b8;margin-bottom:8px}
+    #htp-box ul{padding-left:18px}
+    #htp-box li{margin-bottom:4px}
+    #htp-box.open{display:block}
+    .no-scroll{overflow:hidden!important}
+  </style>
+</head>
+<body>
+<div id="game-wrap">
+  <canvas id="c"></canvas>
+</div>
+<button id="htp-toggle" aria-expanded="false" aria-controls="htp-box">How to Play ▾</button>
+<section id="htp-box" role="region" aria-label="How to Play">
+  <h2>Leaf Breaker — How to Play</h2>
+  <ul>
+    <li><strong>Goal:</strong> Keep the ball bouncing to smash all the leaf, thorn, and core bricks before your sapling loses 3 HP.</li>
+    <li><strong>Tap / click</strong> anywhere to fire a Gust — the paddle automatically tracks the ball.</li>
+    <li><strong>Gust</strong> curves the ball mid-air. Aim by tapping left or right of the ball.</li>
+    <li><strong>Combo</strong> meter fills as you hit bricks without missing. High combo = higher score multiplier.</li>
+    <li><strong>Gust Charges</strong> (⚡) are earned by filling the combo meter — use them wisely.</li>
+    <li><strong>Thorn bricks</strong> 🌿 cannot be broken — dodge them.</li>
+    <li><strong>Core bricks</strong> ★ are worth the most; breaking them triggers a shockwave.</li>
+    <li><strong>Sapling HP</strong> drops when the ball hits the ground. Lose all 3 lives and it's game over.</li>
+    <li>Game gets faster and harder over time. Survive as long as possible!</li>
+  </ul>
+</section>
+<script>
+(function(){
+'use strict';
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+const clamp = (v,lo,hi) => v<lo?lo:v>hi?hi:v;
+const lerp = (a,b,t) => a+(b-a)*t;
+const rnd = (lo,hi) => lo + Math.random()*(hi-lo);
+const rndInt = (lo,hi) => Math.floor(rnd(lo,hi+1));
+const tau = Math.PI*2;
+
+// ── Canvas / HiDPI ────────────────────────────────────────────────────────
+const canvas = $('c');
+const ctx = canvas.getContext('2d');
+const DPR = Math.min(window.devicePixelRatio||1, 2);
+const CW = 420, CH = 750; // CSS pixel dimensions
+canvas.width  = CW * DPR;
+canvas.height = CH * DPR;
+canvas.style.width  = CW+'px';
+canvas.style.height = CH+'px';
+
+// ── Challenge query param ─────────────────────────────────────────────────
+const urlParams = new URLSearchParams(location.search);
+const challengeScore = parseInt(urlParams.get('challenge'))||0;
+
+// ── Persistent high score ─────────────────────────────────────────────────
+let best = parseInt(localStorage.getItem('lgb_highscore'))||0;
+
+// ── Color palette cycling ─────────────────────────────────────────────────
+let hue = 100; // start green
+
+// ── Game state ────────────────────────────────────────────────────────────
+let state = 'start'; // 'start' | 'playing' | 'gameover'
+let score = 0;
+let combo = 0;
+let gusts = 2;
+let gameTime = 0;
+let comboMeter = 0;
+let hitstopTimer = 0;
+let tipIndex = 0;
+
+const TIPS = [
+  'Tap left of ball to push it right, tap right to push it left.',
+  'Earn ⚡ charges by chaining combos — save them for core bricks!',
+  'Core bricks (★) give 3× points and drop bonus combo.',
+  'The paddle auto-tracks — focus on timing your gusts.',
+  'Surviving longer makes each hit worth more. Stay alive!',
+  'Thorn bricks deflect the ball — use them to your advantage.',
+];
+
+// ── Layout helpers ────────────────────────────────────────────────────────
+const PAD_Y   = CH - 80;
+const SAPLING_Y = CH - 35;
+const BALL_START_Y = CH - 140;
+const BRICK_TOP = 70;
+
+// ── Objects ───────────────────────────────────────────────────────────────
+const ball = { x:CW/2, y:BALL_START_Y, vx:140, vy:-320, r:7, speed:0 };
+
+const paddle = {
+  x: CW/2, y: PAD_Y,
+  w: 72, h: 12,
+  vx: 0,
+  targetX: CW/2
+};
+
+const sapling = { hp: 3, maxHp: 3, shakeAmt: 0 };
+
+const gust = {
+  active: false,
+  preview: false,
+  timer: 0,
+  nx: 0,        // normalised tap X relative to paddle center (-1..1)
+  strength: 0,
+  dir: 1,
+  tapX: CW/2,
+  tapY: CH/2
+};
+
+const shake = { x:0, y:0, mag:0, decay:0.85 };
+const particles = [];
+let bricks = [];
+
+// ── Gust ribbon points ────────────────────────────────────────────────────
+const gustRibbon = [];
+
+// ── Parallax bands ────────────────────────────────────────────────────────
+const bands = Array.from({length:6}, (_,i)=>({
+  y: i * (CH/6),
+  speed: 8 + i*5,
+  alpha: 0.03 + i*0.01,
+  h: 60 + i*20
+}));
+
+// ── Difficulty helpers ────────────────────────────────────────────────────
+function getSpeedTarget(t){ return clamp(360 + 6.2*t, 360, 760); }
+function getComboMax(t)   { return clamp(2.4 - 0.012*t, 1.1, 2.4); }
+function getMeterToCharge(t){ return Math.floor(clamp(12 + 0.10*t, 12, 30)); }
+
+// ── Brick types ───────────────────────────────────────────────────────────
+// type: 'leaf' | 'thorn' | 'core'
+const BROW = 9, BCOL = 7;
+const BW = Math.floor((CW - 20) / BCOL);
+const BH = 20;
+const BPAD = 3;
+
+function waveRefill(){
+  bricks = [];
+  const t = gameTime;
+  const thorPct = clamp(0.05 + 0.002*t, 0.05, 0.20);
+  const corePct = clamp(0.03 + 0.001*t, 0.03, 0.12);
+
+  const rows = clamp(3 + Math.floor(t/30), 3, 7);
+  for(let r=0; r<rows; r++){
+    for(let c=0; c<BCOL; c++){
+      if(Math.random() < 0.15) continue; // sparse gaps
+      const rnd1 = Math.random();
+      let type;
+      if(rnd1 < thorPct) type = 'thorn';
+      else if(rnd1 < thorPct+corePct) type = 'core';
+      else type = 'leaf';
+      const hp = type==='core'?3 : type==='leaf'?1 : Infinity;
+      bricks.push({
+        x: 10 + c*BW + BPAD,
+        y: BRICK_TOP + r*(BH+BPAD),
+        w: BW-BPAD*2,
+        h: BH-BPAD,
+        type, hp, maxHp: hp,
+        hue: hue + rndInt(-30,30),
+        alive: true
+      });
+    }
+  }
+}
+
+function countBreakable(){
+  return bricks.filter(b=>b.alive && b.type!=='thorn').length;
+}
+
+// ── Particle factory ──────────────────────────────────────────────────────
+function spawnParticles(x, y, count, typeStr, extra){
+  for(let i=0;i<count;i++){
+    const angle = rnd(0, tau);
+    const speed = rnd(40, 180);
+    particles.push({
+      x, y,
+      vx: Math.cos(angle)*speed,
+      vy: Math.sin(angle)*speed - rnd(0,60),
+      life: 1,
+      decay: rnd(0.012, 0.030),
+      r: rnd(2, 5),
+      hue: extra?.hue || hue,
+      type: typeStr
+    });
+  }
+}
+
+function spawnPollen(){
+  if(Math.random()>0.35) return;
+  particles.push({
+    x: ball.x + rnd(-4,4),
+    y: ball.y + rnd(-4,4),
+    vx: rnd(-15,15),
+    vy: rnd(-30,10),
+    life: 1,
+    decay: 0.045,
+    r: rnd(1.5,3),
+    hue: hue + rnd(-20,20),
+    type:'pollen'
+  });
+}
+
+function spawnGustRibbon(x, y){
+  gustRibbon.push({ x, y, life:1 });
+}
+
+// ── Collision: circle vs AABB ─────────────────────────────────────────────
+function circleAABB(bx, by, bw, bh){
+  const cx = clamp(ball.x, bx, bx+bw);
+  const cy = clamp(ball.y, by, by+bh);
+  const dx = ball.x - cx, dy = ball.y - cy;
+  return dx*dx + dy*dy <= ball.r*ball.r;
+}
+
+function resolveAABB(bx, by, bw, bh, elastic){
+  const cx = clamp(ball.x, bx, bx+bw);
+  const cy = clamp(ball.y, by, by+bh);
+  const dx = ball.x - cx, dy = ball.y - cy;
+  // find penetration on each axis
+  const overlapX = ball.r - Math.abs(ball.x - clamp(ball.x, bx, bx+bw));
+  const overlapY = ball.r - Math.abs(ball.y - clamp(ball.y, by, by+bh));
+  if(Math.abs(dx) > Math.abs(dy) || overlapX < overlapY){
+    ball.vx *= -1;
+    ball.x += dx>0 ? overlapX : -overlapX;
+  } else {
+    ball.vy *= -1;
+    ball.y += dy>0 ? overlapY : -overlapY;
+  }
+  if(elastic) { ball.vx *= elastic; ball.vy *= elastic; }
+}
+
+// ── Screen shake ──────────────────────────────────────────────────────────
+function addShake(mag){ shake.mag = Math.max(shake.mag, mag); }
+
+// ── Init / reset ──────────────────────────────────────────────────────────
+function resetGame(){
+  score = 0; combo = 0; gusts = 2; gameTime = 0;
+  comboMeter = 0; hitstopTimer = 0; hue = 100;
+  ball.x = CW/2; ball.y = BALL_START_Y;
+  ball.vx = 140; ball.vy = -320;
+  paddle.x = CW/2; paddle.vx = 0;
+  sapling.hp = 3; sapling.shakeAmt = 0;
+  gust.active = false; gust.preview = false;
+  particles.length = 0;
+  gustRibbon.length = 0;
+  shake.mag = 0;
+  tipIndex = Math.floor(Math.random()*TIPS.length);
+  waveRefill();
+}
+
+// ── Input ─────────────────────────────────────────────────────────────────
+function handleTap(cx, cy){
+  if(state === 'start'){
+    state = 'playing';
+    document.body.classList.add('no-scroll');
+    return;
+  }
+  if(state === 'gameover'){
+    state = 'playing';
+    resetGame();
+    document.body.classList.add('no-scroll');
+    return;
+  }
+  if(state !== 'playing') return;
+  if(gusts <= 0) return;
+  gusts--;
+  // compute gust params
+  const relX = cx - paddle.x;
+  const normX = clamp(relX / (CW/2), -1, 1);
+  gust.nx = normX;
+  // tap left of ball => push ball right, and vice versa
+  gust.dir = cx < ball.x ? 1 : -1;
+  gust.strength = clamp(0.35 + 0.65*Math.abs(normX), 0.35, 1.0);
+  gust.tapX = cx; gust.tapY = cy;
+  gust.preview = true;
+  gust.active = false;
+  gust.timer = 0.15; // 150ms preview
+}
+
+canvas.addEventListener('pointerdown', e=>{
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const sx = (e.clientX - rect.left) * (CW / rect.width);
+  const sy = (e.clientY - rect.top) * (CH / rect.height);
+  handleTap(sx, sy);
+});
+
+document.addEventListener('keydown', e=>{
+  if(e.code==='Space'||e.code==='Enter'){
+    e.preventDefault();
+    handleTap(CW/2, CH/2);
+  }
+});
+
+// ── How to play toggle ────────────────────────────────────────────────────
+$('htp-toggle').addEventListener('click', ()=>{
+  const box = $('htp-box');
+  const open = box.classList.toggle('open');
+  $('htp-toggle').textContent = open ? 'How to Play ▴' : 'How to Play ▾';
+  $('htp-toggle').setAttribute('aria-expanded', open);
+});
+
+// ── Share / challenge ─────────────────────────────────────────────────────
+function shareScore(){
+  const url = `https://balinti.github.io/leaf-breaker/?challenge=${score}`;
+  const text = `🌿 I scored ${score} in Leaf Breaker! Can you beat me?`;
+  if(navigator.share){
+    navigator.share({ title:'Leaf Breaker', text, url }).catch(()=>{});
+  } else {
+    navigator.clipboard.writeText(`${text} ${url}`).then(()=>{
+      alert('Challenge link copied to clipboard!');
+    }).catch(()=>{ prompt('Copy this link:', url); });
+  }
+}
+
+// ── Main update ───────────────────────────────────────────────────────────
+let lastTime = 0;
+function update(ts){
+  const dtRaw = (ts - lastTime) / 1000;
+  lastTime = ts;
+  const dt = clamp(dtRaw, 0, 0.033);
+
+  if(state !== 'playing'){
+    requestAnimationFrame(update);
+    return;
+  }
+
+  // hit-stop: freeze physics briefly on core break
+  if(hitstopTimer > 0){
+    hitstopTimer -= dt;
+    drawFrame(dt);
+    requestAnimationFrame(update);
+    return;
+  }
+
+  gameTime += dt;
+  hue = (hue + 2*dt) % 360;
+
+  // ── Gust logic ────────────────────────────────────────────────────────
+  if(gust.preview){
+    gust.timer -= dt;
+    if(gust.timer <= 0){
+      gust.preview = false;
+      gust.active = true;
+      gust.timer = 0.18;
+    }
+  }
+  if(gust.active){
+    gust.timer -= dt;
+    const s = gust.strength;
+    ball.vx += gust.dir * 900 * s * dt;
+    ball.vy += -120 * s * dt;
+    spawnGustRibbon(ball.x, ball.y);
+    if(gust.timer <= 0){ gust.active = false; }
+  }
+
+  // ── Paddle auto-tracking ──────────────────────────────────────────────
+  const stiffness = 22;
+  const targetVx = (ball.x - paddle.x) * stiffness;
+  paddle.vx = lerp(paddle.vx, targetVx, 1 - Math.pow(0.001, dt));
+  paddle.vx = clamp(paddle.vx, -900, 900);
+  paddle.x += paddle.vx * dt;
+  paddle.x = clamp(paddle.x, paddle.w/2, CW - paddle.w/2);
+
+  // ── Speed nudge ───────────────────────────────────────────────────────
+  const spd = Math.hypot(ball.vx, ball.vy);
+  ball.speed = spd;
+  const target = getSpeedTarget(gameTime);
+  if(spd < target * 0.85 && spd > 0){
+    const factor = 1 + 0.4*dt;
+    ball.vx *= factor; ball.vy *= factor;
+  } else if(spd > 760){
+    const factor = 760/spd;
+    ball.vx *= factor; ball.vy *= factor;
+  }
+
+  // ── Ball physics ──────────────────────────────────────────────────────
+  ball.x += ball.vx * dt;
+  ball.y += ball.vy * dt;
+
+  // Wall collisions
+  if(ball.x - ball.r < 0){ ball.x = ball.r; ball.vx = Math.abs(ball.vx); }
+  if(ball.x + ball.r > CW){ ball.x = CW-ball.r; ball.vx = -Math.abs(ball.vx); }
+  if(ball.y - ball.r < 0){ ball.y = ball.r; ball.vy = Math.abs(ball.vy); }
+
+  // Paddle collision (only when ball moving down)
+  if(ball.vy > 0){
+    const px = paddle.x - paddle.w/2, py = paddle.y - paddle.h/2;
+    if(circleAABB(px, py, paddle.w, paddle.h)){
+      ball.vy = -Math.abs(ball.vy);
+      ball.y = paddle.y - paddle.h/2 - ball.r;
+      // Add paddle velocity influence
+      ball.vx += paddle.vx * 0.18;
+      ball.vx = clamp(ball.vx, -760, 760);
+      spawnParticles(ball.x, paddle.y, 4, 'pollen', {hue});
+      addShake(1.5);
+    }
+  }
+
+  // Brick collisions
+  let breakableLeft = 0;
+  for(const b of bricks){
+    if(!b.alive) continue;
+    if(b.type!=='thorn') breakableLeft++;
+    if(!circleAABB(b.x, b.y, b.w, b.h)) continue;
+
+    if(b.type === 'thorn'){
+      resolveAABB(b.x, b.y, b.w, b.h);
+      addShake(1.5);
+      spawnParticles(ball.x, ball.y, 5, 'shard', {hue: b.hue});
+      combo = 0; comboMeter = 0;
+    } else {
+      resolveAABB(b.x, b.y, b.w, b.h);
+      b.hp--;
+      if(b.hp <= 0){
+        b.alive = false;
+        combo = clamp(combo+1, 0, 30);
+        comboMeter++;
+        const mult = 1 + 0.08 * combo;
+        const pts = (b.type==='core'?35:10) * mult;
+        score += Math.round(pts);
+        if(score > best){ best = score; localStorage.setItem('lgb_highscore', best); }
+
+        const shardCount = b.type==='core'?14:6;
+        spawnParticles(b.x+b.w/2, b.y+b.h/2, shardCount,'shard',{hue:b.hue});
+
+        if(b.type==='core'){
+          addShake(7);
+          hitstopTimer = 0.06;
+          // shockwave particles
+          for(let i=0;i<20;i++){
+            const ang = (i/20)*tau;
+            particles.push({
+              x:b.x+b.w/2, y:b.y+b.h/2,
+              vx:Math.cos(ang)*220, vy:Math.sin(ang)*220,
+              life:1, decay:0.04, r:3,
+              hue:b.hue+40, type:'spark'
+            });
+          }
+        } else {
+          addShake(2.5);
+        }
+
+        // Gust charge
+        const needed = getMeterToCharge(gameTime);
+        if(comboMeter >= needed){ comboMeter = 0; gusts = Math.min(gusts+1,5); }
+      } else {
+        // damaged but not dead
+        spawnParticles(b.x+b.w/2, b.y+b.h/2, 3,'shard',{hue:b.hue});
+        addShake(1.5);
+      }
+    }
+  }
+
+  // wave refill
+  if(breakableLeft === 0 && bricks.some(b=>b.alive)){
+    // all breakables gone, wave done — but thorns remain: clear all
+    bricks = bricks.filter(b=>false);
+    waveRefill();
+  } else if(!bricks.some(b=>b.alive)){
+    waveRefill();
+  } else if(countBreakable() <= 2 && breakableLeft > 0 && Math.random()<0.005){
+    waveRefill();
+  }
+
+  // Ball falls to ground
+  if(ball.y + ball.r > CH + 20){
+    sapling.hp--;
+    sapling.shakeAmt = 12;
+    addShake(5);
+    spawnParticles(ball.x, SAPLING_Y, 10, 'shard', {hue:80});
+    combo = 0; comboMeter = 0;
+    if(sapling.hp <= 0){
+      endGame();
+      requestAnimationFrame(update);
+      return;
+    }
+    // respawn ball
+    ball.x = paddle.x;
+    ball.y = paddle.y - paddle.h/2 - ball.r - 2;
+    ball.vx = rnd(-160, 160);
+    ball.vy = -340;
+  }
+
+  // Combo drain
+  const comboMax = getComboMax(gameTime);
+  // we don't drain combo in this impl — just cap it
+  combo = clamp(combo, 0, 30);
+
+  // Pollen trail
+  spawnPollen();
+
+  // Update particles
+  for(let i=particles.length-1;i>=0;i--){
+    const p = particles[i];
+    p.x += p.vx*dt; p.y += p.vy*dt;
+    p.vy += 80*dt; // slight gravity
+    p.life -= p.decay;
+    if(p.life<=0) particles.splice(i,1);
+  }
+
+  // Update gust ribbon
+  for(let i=gustRibbon.length-1;i>=0;i--){
+    gustRibbon[i].life -= 0.04;
+    if(gustRibbon[i].life<=0) gustRibbon.splice(i,1);
+  }
+
+  // Update shake
+  shake.x = (Math.random()-0.5)*shake.mag;
+  shake.y = (Math.random()-0.5)*shake.mag;
+  shake.mag *= shake.decay;
+  if(shake.mag < 0.1) shake.mag = 0;
+
+  // Update sapling shake
+  sapling.shakeAmt *= 0.85;
+
+  // Update parallax bands
+  for(const b of bands){ b.y = (b.y + b.speed*dt) % CH; }
+
+  drawFrame(dt);
+  requestAnimationFrame(update);
+}
+
+function endGame(){
+  state = 'gameover';
+  addShake(18);
+  spawnParticles(ball.x, ball.y, 30, 'shard', {hue});
+  document.body.classList.remove('no-scroll');
+}
+
+// ── Draw ──────────────────────────────────────────────────────────────────
+function drawFrame(){
+  ctx.save();
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, CW, CH);
+
+  // Background
+  const bg = ctx.createLinearGradient(0,0,0,CH);
+  bg.addColorStop(0, `hsl(${hue+120},25%,6%)`);
+  bg.addColorStop(1, `hsl(${hue},20%,4%)`);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0,0,CW,CH);
+
+  // Parallax bands
+  for(const band of bands){
+    ctx.fillStyle = `hsla(${hue+60},30%,15%,${band.alpha})`;
+    ctx.fillRect(0, band.y - band.h, CW, band.h);
+    ctx.fillRect(0, band.y - band.h + CH, CW, band.h);
+  }
+
+  if(state === 'start'){
+    drawStartScreen();
+    ctx.restore();
+    return;
+  }
+
+  // Camera shake
+  ctx.translate(shake.x, shake.y);
+
+  // Gust ribbon
+  if(gustRibbon.length > 1){
+    ctx.save();
+    for(let i=1;i<gustRibbon.length;i++){
+      const a = gustRibbon[i-1], b2 = gustRibbon[i];
+      const alpha = Math.min(a.life, b2.life) * 0.4;
+      ctx.strokeStyle = `hsla(${hue+60},90%,75%,${alpha})`;
+      ctx.lineWidth = 3 * alpha;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b2.x, b2.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Gust preview arc
+  if(gust.preview){
+    ctx.save();
+    ctx.strokeStyle = `hsla(${hue+60},85%,75%,0.45)`;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5,6]);
+    // Draw predicted path arc (simple parabola approx)
+    ctx.beginPath();
+    let px = ball.x, py = ball.y;
+    let pvx = ball.vx + gust.dir*900*gust.strength*0.09;
+    let pvy = ball.vy + -120*gust.strength*0.09;
+    ctx.moveTo(px, py);
+    for(let step=0;step<20;step++){
+      px += pvx*0.016; py += pvy*0.016;
+      pvy += 80*0.016;
+      ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // Bricks
+  for(const b of bricks){
+    if(!b.alive) continue;
+    drawBrick(b);
+  }
+
+  // Particles
+  for(const p of particles){
+    ctx.save();
+    ctx.globalAlpha = p.life;
+    if(p.type==='pollen'){
+      ctx.fillStyle = `hsl(${p.hue},80%,70%)`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, tau);
+      ctx.fill();
+    } else if(p.type==='shard'){
+      ctx.fillStyle = `hsl(${p.hue},75%,65%)`;
+      ctx.fillRect(p.x-p.r/2, p.y-p.r/2, p.r, p.r);
+    } else if(p.type==='spark'){
+      ctx.strokeStyle = `hsl(${p.hue},100%,80%)`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x-p.vx*0.03, p.y-p.vy*0.03);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Sapling line
+  drawSapling();
+
+  // Paddle
+  drawPaddle();
+
+  // Ball
+  drawBall();
+
+  // HUD
+  drawHUD();
+
+  if(state === 'gameover'){
+    drawGameoverScreen();
+  }
+
+  ctx.restore();
+}
+
+function drawBrick(b){
+  ctx.save();
+  const bh = b.hue;
+  const dmg = b.type==='thorn' ? 0 : 1 - b.hp/b.maxHp;
+
+  if(b.type==='thorn'){
+    // thorn: dark spiky brick
+    ctx.fillStyle = `hsl(${bh},40%,18%)`;
+    ctx.strokeStyle = `hsl(${bh},60%,35%)`;
+    ctx.lineWidth = 1.5;
+  } else if(b.type==='core'){
+    // core: bright gold, pulses
+    const pulse = 0.8 + 0.2*Math.sin(gameTime*4);
+    ctx.fillStyle = `hsl(${bh+40},85%,${35+dmg*10}%)`;
+    ctx.strokeStyle = `hsl(${bh+40},100%,${70*pulse}%)`;
+    ctx.lineWidth = 2;
+  } else {
+    // leaf: green-ish
+    ctx.fillStyle = `hsl(${bh},60%,${28+dmg*12}%)`;
+    ctx.strokeStyle = `hsl(${bh},70%,50%)`;
+    ctx.lineWidth = 1;
+  }
+
+  const rx = 4;
+  roundRect(ctx, b.x, b.y, b.w, b.h, rx);
+  ctx.fill();
+  ctx.stroke();
+
+  // Thorn spikes
+  if(b.type==='thorn'){
+    ctx.fillStyle = `hsl(${bh},55%,40%)`;
+    const spikes = 3;
+    const sw = b.w / (spikes*2+1);
+    for(let i=0;i<spikes;i++){
+      const sx = b.x + sw*(i*2+1);
+      ctx.beginPath();
+      ctx.moveTo(sx, b.y);
+      ctx.lineTo(sx+sw*0.5, b.y-5);
+      ctx.lineTo(sx+sw, b.y);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  // Core star symbol
+  if(b.type==='core'){
+    ctx.fillStyle = `hsla(${bh+40},100%,90%,0.85)`;
+    ctx.font = `bold ${Math.floor(b.h*0.65)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('★', b.x+b.w/2, b.y+b.h/2);
+  }
+  // HP pips for core
+  if(b.type==='core' && b.maxHp>1){
+    for(let i=0;i<b.maxHp;i++){
+      ctx.fillStyle = i < b.hp ? `hsl(${bh+40},100%,70%)` : `hsl(${bh},30%,25%)`;
+      ctx.beginPath();
+      ctx.arc(b.x+b.w/2 - (b.maxHp-1)*4 + i*8, b.y+b.h-3, 2, 0, tau);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function roundRect(ctx, x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.lineTo(x+w-r, y);
+  ctx.quadraticCurveTo(x+w, y, x+w, y+r);
+  ctx.lineTo(x+w, y+h-r);
+  ctx.quadraticCurveTo(x+w, y+h, x+w-r, y+h);
+  ctx.lineTo(x+r, y+h);
+  ctx.quadraticCurveTo(x, y+h, x, y+h-r);
+  ctx.lineTo(x, y+r);
+  ctx.quadraticCurveTo(x, y, x+r, y);
+  ctx.closePath();
+}
+
+function drawSapling(){
+  const cx = CW/2;
+  const sakeX = sapling.shakeAmt * (Math.random()-0.5);
+
+  // Ground line
+  ctx.save();
+  ctx.strokeStyle = `hsl(${hue+60},40%,25%)`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, SAPLING_Y);
+  ctx.lineTo(CW, SAPLING_Y);
+  ctx.stroke();
+
+  // Sapling trunk
+  ctx.translate(cx + sakeX, 0);
+  ctx.strokeStyle = `hsl(${hue+60},50%,35%)`;
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(0, SAPLING_Y);
+  ctx.lineTo(0, SAPLING_Y - 22);
+  ctx.stroke();
+
+  // Leaves
+  const leafColors = [`hsl(${hue},70%,40%)`, `hsl(${hue+20},65%,45%)`];
+  [-14,0,14].forEach((ox,i)=>{
+    ctx.fillStyle = leafColors[i%2];
+    ctx.beginPath();
+    ctx.ellipse(ox, SAPLING_Y-26 - Math.abs(ox)*0.3, 7, 5, (ox*0.04), 0, tau);
+    ctx.fill();
+  });
+
+  // HP hearts
+  ctx.restore();
+  for(let i=0;i<sapling.maxHp;i++){
+    const hx = cx - (sapling.maxHp-1)*12 + i*24;
+    ctx.fillStyle = i < sapling.hp ? '#e04060' : '#2a1a1a';
+    ctx.font = '16px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('♥', hx, SAPLING_Y + 14);
+  }
+}
+
+function drawPaddle(){
+  ctx.save();
+  const grd = ctx.createLinearGradient(
+    paddle.x - paddle.w/2, paddle.y - paddle.h/2,
+    paddle.x - paddle.w/2, paddle.y + paddle.h/2
+  );
+  grd.addColorStop(0, `hsl(${hue},60%,60%)`);
+  grd.addColorStop(1, `hsl(${hue},40%,35%)`);
+  ctx.fillStyle = grd;
+  ctx.strokeStyle = `hsl(${hue},80%,75%)`;
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, paddle.x-paddle.w/2, paddle.y-paddle.h/2, paddle.w, paddle.h, 6);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBall(){
+  ctx.save();
+  // glow
+  const glow = ctx.createRadialGradient(ball.x, ball.y, 0, ball.x, ball.y, ball.r*3);
+  glow.addColorStop(0, `hsla(${hue+30},90%,80%,0.35)`);
+  glow.addColorStop(1, `hsla(${hue+30},90%,80%,0)`);
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(ball.x, ball.y, ball.r*3, 0, tau);
+  ctx.fill();
+
+  // Ball body
+  const bg = ctx.createRadialGradient(ball.x-1, ball.y-2, 0, ball.x, ball.y, ball.r);
+  bg.addColorStop(0, '#fff');
+  bg.addColorStop(0.4, `hsl(${hue+20},80%,85%)`);
+  bg.addColorStop(1, `hsl(${hue},60%,55%)`);
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.arc(ball.x, ball.y, ball.r, 0, tau);
+  ctx.fill();
+  ctx.strokeStyle = `hsl(${hue},50%,30%)`;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawHUD(){
+  ctx.save();
+  ctx.font = 'bold 18px sans-serif';
+  ctx.textBaseline = 'top';
+
+  // Score (top left)
+  ctx.fillStyle = '#fff';
+  ctx.textAlign = 'left';
+  ctx.fillText(score.toString(), 12, 10);
+
+  // Best (small, top left below)
+  ctx.font = '11px sans-serif';
+  ctx.fillStyle = `hsl(${hue},60%,60%)`;
+  ctx.fillText(`Best: ${best}`, 12, 32);
+
+  // Challenge banner
+  if(challengeScore > 0){
+    ctx.fillStyle = '#ffcc44';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText(`🎯 Beat ${challengeScore}!`, CW/2, 10);
+  }
+
+  // Combo (top right)
+  ctx.textAlign = 'right';
+  if(combo > 0){
+    ctx.font = `bold ${14+Math.min(combo,10)}px sans-serif`;
+    ctx.fillStyle = `hsl(${hue+40},90%,70%)`;
+    ctx.fillText(`×${combo} combo`, CW-12, 10);
+  }
+
+  // Combo meter bar (thin bar under combo)
+  const needed = getMeterToCharge(gameTime);
+  const pct = comboMeter / needed;
+  const barW = 80, barH = 4;
+  const bx = CW - 12 - barW, by = 34;
+  ctx.fillStyle = `hsla(${hue},30%,30%,0.5)`;
+  ctx.fillRect(bx, by, barW, barH);
+  ctx.fillStyle = `hsl(${hue+40},90%,65%)`;
+  ctx.fillRect(bx, by, barW*pct, barH);
+
+  // Gusts (⚡ bottom right above sapling)
+  ctx.textAlign = 'right';
+  ctx.font = '14px sans-serif';
+  ctx.fillStyle = gusts>0 ? '#ffe44a' : '#444';
+  let gustStr = '';
+  for(let i=0;i<Math.max(gusts,0);i++) gustStr += '⚡';
+  if(gustStr) ctx.fillText(gustStr, CW-10, PAD_Y - 28);
+  if(gusts<=0){
+    ctx.fillStyle = `hsla(${hue},40%,50%,0.6)`;
+    ctx.font = '11px sans-serif';
+    ctx.fillText('combo for ⚡', CW-10, PAD_Y - 28);
+  }
+
+  // Time indicator (tiny, top center)
+  ctx.textAlign = 'center';
+  ctx.font = '10px sans-serif';
+  ctx.fillStyle = `hsla(${hue},40%,50%,0.5)`;
+  ctx.fillText(`t=${Math.floor(gameTime)}s`, CW/2, 45);
+
+  ctx.restore();
+}
+
+function drawStartScreen(){
+  ctx.save();
+
+  // Title
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Animated hue title glow
+  const titleY = CH*0.32;
+  ctx.font = 'bold 52px sans-serif';
+  ctx.fillStyle = `hsl(${hue},75%,60%)`;
+  ctx.shadowColor = `hsl(${hue},80%,50%)`;
+  ctx.shadowBlur = 24;
+  ctx.fillText('🌿', CW/2, titleY - 60);
+  ctx.shadowBlur = 0;
+
+  ctx.font = 'bold 42px sans-serif';
+  ctx.fillStyle = '#e8f4e0';
+  ctx.shadowColor = `hsl(${hue},60%,40%)`;
+  ctx.shadowBlur = 16;
+  ctx.fillText('LEAF', CW/2, titleY - 4);
+  ctx.fillText('BREAKER', CW/2, titleY + 46);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '16px sans-serif';
+  ctx.fillStyle = `hsl(${hue+40},70%,65%)`;
+  ctx.fillText('Gust Edition', CW/2, titleY + 82);
+
+  // Best score
+  if(best > 0){
+    ctx.font = '14px sans-serif';
+    ctx.fillStyle = `hsl(${hue},60%,55%)`;
+    ctx.fillText(`Best: ${best}`, CW/2, titleY + 110);
+  }
+
+  // Challenge banner
+  if(challengeScore > 0){
+    ctx.fillStyle = '#ffcc44';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText(`🎯 Challenge: Beat ${challengeScore}!`, CW/2, titleY + 134);
+  }
+
+  // Tap prompt (pulsing)
+  const pulse = 0.6 + 0.4*Math.sin(Date.now()/400);
+  ctx.globalAlpha = pulse;
+  ctx.font = 'bold 18px sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('Tap to Start', CW/2, CH*0.72);
+  ctx.globalAlpha = 1;
+
+  // Instructions preview
+  ctx.font = '13px sans-serif';
+  ctx.fillStyle = `hsla(${hue},50%,60%,0.7)`;
+  ctx.fillText('Tap to fire gusts · Break bricks · Save the sapling', CW/2, CH*0.79);
+
+  ctx.restore();
+}
+
+function drawGameoverScreen(){
+  ctx.save();
+  // Dark overlay
+  ctx.fillStyle = 'rgba(5,10,5,0.78)';
+  ctx.fillRect(0, 0, CW, CH);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const cy = CH/2;
+
+  ctx.font = 'bold 36px sans-serif';
+  ctx.fillStyle = `hsl(${hue},60%,55%)`;
+  ctx.fillText('GAME OVER', CW/2, cy - 100);
+
+  ctx.font = 'bold 54px sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(score.toString(), CW/2, cy - 40);
+
+  ctx.font = '16px sans-serif';
+  ctx.fillStyle = `hsl(${hue},50%,55%)`;
+  ctx.fillText(`Best: ${best}`, CW/2, cy + 10);
+
+  // challenge beaten
+  if(challengeScore > 0 && score > challengeScore){
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillStyle = '#ffe44a';
+    ctx.fillText(`🏆 You beat the challenge!`, CW/2, cy + 38);
+  }
+
+  // Tip
+  ctx.font = '13px sans-serif';
+  ctx.fillStyle = `hsla(${hue+40},60%,65%,0.85)`;
+  const tip = TIPS[tipIndex % TIPS.length];
+  wrapText(ctx, `💡 ${tip}`, CW/2, cy+70, 340, 18);
+
+  // Share button area
+  ctx.strokeStyle = `hsl(${hue},60%,50%)`;
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, CW/2-70, cy+115, 140, 36, 8);
+  ctx.stroke();
+  ctx.fillStyle = `hsl(${hue},50%,22%)`;
+  roundRect(ctx, CW/2-70, cy+115, 140, 36, 8);
+  ctx.fill();
+  ctx.fillStyle = '#e8f4e0';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText('📤 Challenge Friend', CW/2, cy+133);
+
+  // Retry prompt
+  const pulse2 = 0.65 + 0.35*Math.sin(Date.now()/380);
+  ctx.globalAlpha = pulse2;
+  ctx.font = 'bold 17px sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('Tap to Retry', CW/2, cy + 175);
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+
+  // Share click detection (simple)
+  canvas._shareBoxY = cy+115;
+}
+
+// Share tap detection on gameover
+canvas.addEventListener('pointerdown', e=>{
+  if(state!=='gameover') return;
+  const rect = canvas.getBoundingClientRect();
+  const sy = (e.clientY - rect.top) * (CH / rect.height);
+  const sx = (e.clientX - rect.left) * (CW / rect.width);
+  const sbY = canvas._shareBoxY;
+  if(sbY && sy >= sbY && sy <= sbY+36 && sx >= CW/2-70 && sx <= CW/2+70){
+    e.stopPropagation();
+    shareScore();
+  }
+}, true);
+
+function wrapText(ctx, text, x, y, maxW, lineH){
+  const words = text.split(' ');
+  let line = '';
+  let cy = y;
+  for(const word of words){
+    const test = line + word + ' ';
+    if(ctx.measureText(test).width > maxW && line){
+      ctx.fillText(line.trim(), x, cy);
+      line = word + ' ';
+      cy += lineH;
+    } else {
+      line = test;
+    }
+  }
+  if(line) ctx.fillText(line.trim(), x, cy);
+}
+
+// ── Start ─────────────────────────────────────────────────────────────────
+resetGame();
+// keep bricks for start screen visual but don't start game loop in 'start' state
+state = 'start';
+
+// Animate start screen hue cycling
+function startLoop(ts){
+  hue = (hue + 18/60) % 360;
+  if(state === 'start'){
+    ctx.save();
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0,0,CW,CH);
+    const bg = ctx.createLinearGradient(0,0,0,CH);
+    bg.addColorStop(0, `hsl(${hue+120},25%,6%)`);
+    bg.addColorStop(1, `hsl(${hue},20%,4%)`);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0,0,CW,CH);
+    for(const b of bands){ b.y = (b.y + b.speed*0.016) % CH; }
+    for(const band of bands){
+      ctx.fillStyle = `hsla(${hue+60},30%,15%,${band.alpha})`;
+      ctx.fillRect(0, band.y - band.h, CW, band.h);
+      ctx.fillRect(0, band.y - band.h + CH, CW, band.h);
+    }
+    // animate bricks in background
+    for(const b of bricks){ if(b.alive) drawBrick(b); }
+    drawStartScreen();
+    ctx.restore();
+    requestAnimationFrame(startLoop);
+  } else {
+    lastTime = ts;
+    requestAnimationFrame(update);
+  }
+}
+requestAnimationFrame(startLoop);
+
+})();
+</script>
+</body>
+</html>
